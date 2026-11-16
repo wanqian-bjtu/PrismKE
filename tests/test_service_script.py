@@ -66,7 +66,11 @@ def fake_runtime(tmp_path: Path) -> FakeRuntime:
         """
 #!/usr/bin/env bash
 if [[ "$1" == "-c" ]]; then
-  echo "${FAKE_API_PORT:-18000}"
+  if [[ "$2" == *"api_token"* ]]; then
+    printf '%s\\n' "${FAKE_API_TOKEN:-}"
+  else
+    echo "${FAKE_API_PORT:-18000}"
+  fi
   exit 0
 fi
 if [[ "$1" == "-" && $# -eq 2 ]]; then
@@ -155,6 +159,13 @@ esac
         fake_bin / "curl",
         """
 #!/usr/bin/env bash
+if [[ "$*" == *"Authorization: Bearer"* ]]; then
+  touch "${FAKE_STATE}/health-auth-present"
+fi
+if [[ -n "${FAKE_EXPECTED_TOKEN:-}" ]] \\
+  && [[ "$*" != *"Authorization: Bearer ${FAKE_EXPECTED_TOKEN}"* ]]; then
+  exit 22
+fi
 if [[ "${FAKE_HEALTH:-ok}" == "degraded" ]]; then
   echo '{"status":"degraded","graph":{"healthy":false}}'
   exit 0
@@ -202,6 +213,19 @@ def test_help_and_unknown_command(fake_runtime: FakeRuntime) -> None:
     assert "prismke.sh start" in help_result.stdout
     assert unknown_result.returncode == 2
     assert "Usage:" in unknown_result.stderr
+
+
+@pytest.mark.parametrize("mode", ["disabled", "valid", "invalid"])
+def test_health_authentication_and_token_redaction(fake_runtime: FakeRuntime, mode: str) -> None:
+    token = "test-health-token" if mode != "disabled" else ""
+    fake_runtime.env.update({"FAKE_API_TOKEN": token, "FAKE_EXPECTED_TOKEN": token})
+    assert fake_runtime.run("start").returncode == 0
+    if mode == "invalid":
+        fake_runtime.env["FAKE_EXPECTED_TOKEN"] = "different-test-token"
+    result = fake_runtime.run("health")
+    assert (result.returncode == 0) is (mode != "invalid")
+    assert (fake_runtime.state / "health-auth-present").exists() is bool(token)
+    assert "test-health-token" not in result.stdout + result.stderr
 
 
 def test_project_is_discovered_from_script_path(fake_runtime: FakeRuntime) -> None:

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import orjson
 
+from frontend.batch_review import build_batch_controls, review_summary
 from frontend.i18n import browser_i18n_bootstrap_js, tr
 from frontend.layout import (
     build_brand_header,
@@ -27,6 +28,7 @@ from frontend.presentation import (
     guard_ui,
     media_type_label,
     status_label,
+    validation_summary,
     visual_target_label,
 )
 from frontend.review import build_review_tabs
@@ -47,6 +49,7 @@ from src.domain import (
     ReviewDecision,
     TaskMode,
 )
+from src.domain.validation import ValidationResult
 from src.workflow import PrismKEService
 from src.workflow.result_projection import (
     aggregate_entity_mentions,
@@ -235,7 +238,7 @@ def _mention_occurrence_rows(state: Any) -> list[list[Any]]:
 
 
 def _run_insight_markdown(
-    insight: dict[str, Any], locale: object = "zh-CN"
+    insight: dict[str, Any], validation: ValidationResult, locale: object = "zh-CN"
 ) -> str:
     counts = insight.get("media_type_counts", {})
     lines = [
@@ -258,7 +261,7 @@ def _run_insight_markdown(
             f"**{tr('视觉断言', locale)}** {insight['visual_assertion_count']}"
         ),
         (
-            f"**{tr('校验问题', locale)}** {insight['validation_issue_count']} · "
+            f"{validation_summary(validation, locale)} · "
             f"**{tr('待审核', locale)}** {insight['review_required_count']}"
         ),
         (
@@ -852,7 +855,7 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
             for asset in (state.document.media_assets if state.document else [])
         ]
         return (
-            _run_insight_markdown(insight, locale),
+            _run_insight_markdown(insight, state.validation, locale),
             _aggregated_entity_rows(state, locale),
             _mention_occurrence_rows(state),
             _candidate_graph_figure(graph, locale),
@@ -1073,13 +1076,15 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
             choices.append((label, task.id))
             rows.append(
                 [
+                    False,
                     task.id,
-                    visual_target_label(task.target_type),
-                    task.target_id,
+                    review_summary(state, task),
+                    task.version,
                     status_label(task.status),
                     decision_label(task.decision),
-                    task.version,
                     ", ".join(task.reasons),
+                    visual_target_label(task.target_type),
+                    task.target_id,
                 ]
             )
         return rows, dropdown_update(
@@ -1088,6 +1093,9 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
             empty_label="暂无审核任务",
             value=choices[0][1] if choices else None,
         )
+
+    async def visual_batch_rows(rid: str, sf: str, rf: str) -> list[list[Any]]:
+        return visual_review_rows(rid)[0]
 
     def visual_review_runs(include_all: bool = False, selected: str | None = None) -> Any:
         states = service.runs.list(limit=1000)
@@ -1516,8 +1524,7 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
             f"{tr('当前节点', locale)}：{node_label(execution['node'], locale)}\n"
             f"{tr('实体待审', locale)}：{progress['entity_pending']} · "
             f"{tr('事实待审', locale)}：{progress['claim_pending']} · "
-            f"{tr('视觉待审', locale)}：{progress['visual_pending']} · "
-            f"{tr('校验问题', locale)}：{progress['validation_pending']}"
+            f"{tr('视觉待审', locale)}：{progress['visual_pending']}"
         )
         return dropdown_update(
             gr,
@@ -1976,7 +1983,7 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                                 label="候选关系图",
                                 elem_id="candidate-result-plot",
                             )
-                            with gr.Column():
+                            with gr.Column(elem_id="candidate-preview-details"):
                                 candidate_selector = gr.Dropdown(
                                     label="候选节点或关系",
                                     elem_id="candidate-result-selector",
@@ -2062,7 +2069,7 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                     extraction_review_button = gr.Button("保存抽取审核")
                     extraction_review_outcome = gr.Markdown("尚未审核抽取结果")
 
-            review_run_controls = build_review_tabs(service)
+            review_run_controls = build_review_tabs(service, language_switch)
             from frontend.execution import build_execution_tab
 
             execution_run_control = build_execution_tab(
@@ -2242,10 +2249,17 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                     )
                 visual_review_show_all = gr.Checkbox(label="显示全部运行", value=False)
                 visual_review_table = gr.Dataframe(
-                    headers=["Task ID", "对象类型", "候选 ID", "状态", "决定", "版本", "原因"],
-                    interactive=False,
+                    elem_id="visual-review-task-table",
+                    headers=["选择", "Task ID", "对象", "版本", "状态", "决定", "原因",
+                             "对象类型", "候选 ID"],
+                    datatype=["bool", "str", "str", "number", "str", "str", "str", "str", "str"],
+                    type="array", interactive=True, static_columns=list(range(1, 9)),
                     wrap=True,
                     label="视觉审核任务",
+                )
+                visual_batch_changed = build_batch_controls(
+                    gr, service, "visual", visual_review_run, visual_review_table,
+                    language_switch, visual_batch_rows,
                 )
                 visual_review_selector = gr.Dropdown(
                     label="选择任务", **empty_dropdown_kwargs("暂无审核任务")
@@ -2324,6 +2338,10 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                         visual_review_version,
                     ],
                     [visual_review_outcome, visual_review_table, visual_review_selector],
+                )
+                visual_batch_changed.change(
+                    guard_ui(gr, lambda rid: visual_review_rows(rid)[1]),
+                    visual_review_run, visual_review_selector,
                 )
 
             with gr.Tab("实体治理", id="governance"):
@@ -3165,14 +3183,31 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
               if (window.__prismkeResultFullscreenBound) return;
               window.__prismkeResultFullscreenBound = true;
               const resizePlot = target => window.setTimeout(() => {
+                const row = target.querySelector('.candidate-preview-row');
+                const active = target.classList.contains('prismke-fullscreen');
+                if (row && active) {
+                  const bottom = target.getBoundingClientRect().bottom;
+                  const padding = parseFloat(getComputedStyle(target).paddingBottom) || 0;
+                  const height = Math.max(160, bottom - row.getBoundingClientRect().top - padding);
+                  target.style.setProperty('--prismke-candidate-height', `${height}px`);
+                } else {
+                  target.style.removeProperty('--prismke-candidate-height');
+                }
                 const plot = target.querySelector('.js-plotly-plot');
-                if (plot && window.Plotly?.Plots?.resize) window.Plotly.Plots.resize(plot);
+                if (plot && window.Plotly?.relayout) {
+                  const normalHeight = Number(target.dataset.prismkeCandidateNormalHeight) || 480;
+                  const height = active && row ? row.clientHeight : normalHeight;
+                  window.Plotly.relayout(plot, {height, width: null, autosize: true}).then(() => {
+                    if (plot.isConnected) window.Plotly.Plots.resize(plot);
+                  });
+                }
               }, 80);
               const sync = () => {
                 const current = window.__prismkeResultFullscreen;
                 if (!current) return;
                 const active = current.panel.classList.contains('prismke-fullscreen-fallback');
                 current.panel.classList.toggle('prismke-fullscreen', active);
+                document.body.classList.toggle('prismke-candidate-fullscreen-open', active);
                 current.button.setAttribute('aria-pressed', String(active));
                 const zh = window.PrismKEI18n?.getLocale() === 'zh-CN';
                 current.button.textContent = active
@@ -3189,6 +3224,12 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                 if (!button) return;
                 const panel = button.closest('#result-preview-panel');
                 if (!panel) return;
+                if (!panel.dataset.prismkeCandidateNormalHeight) {
+                  const plot = panel.querySelector('.js-plotly-plot');
+                  panel.dataset.prismkeCandidateNormalHeight = String(
+                    plot?._fullLayout?.height || 480
+                  );
+                }
                 window.__prismkeResultFullscreen = {panel, button};
                 panel.classList.toggle('prismke-fullscreen-fallback');
                 sync();
@@ -3202,6 +3243,12 @@ def mount_gradio(app: Any, service: PrismKEService) -> Any:
                 sync();
               });
               window.addEventListener('prismke:localechange', sync);
+              window.addEventListener('resize', () => {
+                const current = window.__prismkeResultFullscreen;
+                if (current?.panel.classList.contains('prismke-fullscreen')) {
+                  resizePlot(current.panel);
+                }
+              });
             }""",
             queue=False,
         )

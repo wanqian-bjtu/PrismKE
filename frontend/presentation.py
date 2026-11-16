@@ -11,6 +11,7 @@ from functools import wraps
 from typing import Any, cast
 
 from frontend.i18n import DEFAULT_LOCALE, LocaleCode, normalize_locale, tr
+from src.domain.validation import ValidationResult
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,10 @@ VISUAL_TARGET_LABELS = {
 }
 
 _ERROR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"VISUAL_REVIEW_REQUIRES_IDENTITY_REASON_REQUEST"), "请填写审核人和审核原因"),
+    (re.compile(r"REVIEW_BATCH_BUSY"), "批次正在处理，请稍后重试"),
+    (re.compile(r"REVIEW_BATCH_REQUEST_CONFLICT"),
+     "批次编号已用于其他审核内容，请刷新批量选择后重试"),
     (
         re.compile(r"OCR_GPU_UNAVAILABLE", re.I),
         "所选 OCR GPU 不可用。请安装兼容的 GPU 版 Paddle，或选择自动/CPU。",
@@ -141,6 +146,25 @@ def media_type_label(value: Any, locale: object = DEFAULT_LOCALE) -> str:
 
 def status_label(value: Any, locale: object = DEFAULT_LOCALE) -> str:
     return display_label(value, STATUS_LABELS, locale)
+
+
+def validation_summary(
+    report: ValidationResult, locale: object = DEFAULT_LOCALE
+) -> str:
+    """Count excluded and repaired issues as resolved while retaining their audit."""
+
+    repaired = sum(item.status == "repaired" for item in report.issues)
+    excluded = sum(item.status == "excluded" for item in report.issues)
+    approved = sum(item.status == "approved" for item in report.issues)
+    pending = sum(item.status in {"open", "deferred"} for item in report.issues)
+    detail = f"{tr('已修复', locale)} {repaired}, {tr('已排除', locale)} {excluded}"
+    if approved:
+        detail += f", {tr('已批准', locale)} {approved}"
+    return (
+        f"{tr('校验待解决', locale)} {pending} · "
+        f"{tr('已解决', locale)} {repaired + excluded + approved} ({detail}) · "
+        f"{tr('校验总计', locale)} {len(report.issues)}"
+    )
 
 
 def decision_label(value: Any, locale: object = DEFAULT_LOCALE) -> str:

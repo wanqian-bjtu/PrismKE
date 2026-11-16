@@ -237,8 +237,14 @@ async def test_validation_v2_groups_and_swaps_reversed_candidate(tmp_path: Path)
             state.validation_version,
         )
         assert corrected.validation_version == 1
-        assert corrected.validation.blocking_count == 0
-        assert all(item.status == "repaired" for item in corrected.validation.issues)
+        assert corrected.validation.blocking_count == 1
+        pending = [item for item in corrected.validation.issues if item.status == "open"]
+        assert len(pending) == 1 and pending[0].code == "VALIDATION_APPROVAL_REQUIRED"
+        original_ids = {item.id for item in issues}
+        assert all(
+            item.status == "repaired"
+            for item in corrected.validation.issues if item.id in original_ids
+        )
         assert corrected.validation_corrections[0].before["id"] != corrected.candidates[0].id
 
         repeated = await service.apply_validation_correction(
@@ -260,5 +266,18 @@ async def test_validation_v2_groups_and_swaps_reversed_candidate(tmp_path: Path)
                 {},
                 0,
             )
+        approved = await service.apply_validation_correction(
+            state.run_id,
+            [pending[0].id],
+            "approve",
+            {},
+            "tester",
+            "verified the corrected relation direction",
+            "request-approve-swap-1",
+            corrected.validation_version,
+        )
+        assert approved.validation_version == 2
+        assert approved.validation.blocking_count == 0
+        assert all(item.status in {"repaired", "approved"} for item in approved.validation.issues)
     finally:
         await service.close()

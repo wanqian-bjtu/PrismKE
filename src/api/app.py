@@ -61,9 +61,11 @@ from src.core.errors import (
 )
 from src.core.settings import Settings
 from src.domain import EntitySourceMode, PDFParseMode, ProvidedEntity, TaskMode
+from src.domain.review_batches import ReviewBatchRequest
 from src.persistence.execution import ExecutionConflict
 from src.workflow import PrismKEService
 from src.workflow.result_export import build_run_export
+from src.workflow.review_batches import submit_review_batch
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 UPLOAD_CHUNK_BYTES = 1024 * 1024
@@ -566,6 +568,17 @@ def create_app(
             {**service.review_progress(item.run_id), "filename": Path(item.input_path).name}
             for item in service.runs.list(limit=1000)
         ]
+
+    @api.post("/runs/{run_id}/review-batches")
+    async def review_batch(run_id: str, request: ReviewBatchRequest) -> object:
+        try:
+            return await submit_review_batch(service, run_id, request)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="run not found") from exc
+        except Timeout as exc:
+            raise HTTPException(status_code=409, detail="REVIEW_BATCH_BUSY") from exc
+        except (ValueError, LegacyCheckpointError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @api.get("/runs/{run_id}/review-progress")
     async def review_progress(run_id: str) -> object:

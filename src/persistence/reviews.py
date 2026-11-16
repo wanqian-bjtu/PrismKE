@@ -28,6 +28,12 @@ class ReviewRepository:
                 CREATE TABLE IF NOT EXISTS outbox(
                     event_id TEXT PRIMARY KEY,delivered INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS corrections(id TEXT PRIMARY KEY,payload BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS review_batches(
+                    run_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,
+                    payload BLOB NOT NULL,PRIMARY KEY(run_id,request_id));
+                CREATE TABLE IF NOT EXISTS review_batch_items(
+                    run_id TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,
+                    payload BLOB NOT NULL,PRIMARY KEY(run_id,request_id,task_id));
                 CREATE TRIGGER IF NOT EXISTS immutable_events_update BEFORE UPDATE ON events
                     BEGIN SELECT RAISE(ABORT,'review events are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS immutable_events_delete BEFORE DELETE ON events
@@ -56,6 +62,39 @@ class ReviewRepository:
             if row and row[0] != payload:
                 raise ValueError("immutable candidate archive mismatch")
             c.execute("INSERT OR IGNORE INTO archives VALUES (?,?)", (run_id, payload))
+
+    def start_batch(self, run_id: str, request_id: str, payload: dict[str, Any]) -> None:
+        fingerprint = canonical_hash(payload)
+        with closing(self.connect()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            old = c.execute(
+                "SELECT fingerprint FROM review_batches WHERE run_id=? AND request_id=?",
+                (run_id, request_id),
+            ).fetchone()
+            if old and old[0] != fingerprint:
+                raise ValueError("REVIEW_BATCH_REQUEST_CONFLICT")
+            c.execute(
+                "INSERT OR IGNORE INTO review_batches VALUES (?,?,?,?)",
+                (run_id, request_id, fingerprint, orjson.dumps(payload)),
+            )
+
+    def batch_item(self, run_id: str, request_id: str, task_id: str) -> dict[str, Any] | None:
+        with closing(self.connect()) as c:
+            row = c.execute(
+                "SELECT payload FROM review_batch_items "
+                "WHERE run_id=? AND request_id=? AND task_id=?",
+                (run_id, request_id, task_id),
+            ).fetchone()
+        return dict(orjson.loads(row[0])) if row else None
+
+    def save_batch_item(
+        self, run_id: str, request_id: str, task_id: str, result: dict[str, Any]
+    ) -> None:
+        with closing(self.connect()) as c, c:
+            c.execute(
+                "INSERT OR IGNORE INTO review_batch_items VALUES (?,?,?,?)",
+                (run_id, request_id, task_id, orjson.dumps(result)),
+            )
 
     def original(self, run_id: str) -> list[dict[str, Any]]:
         with closing(self.connect()) as c:

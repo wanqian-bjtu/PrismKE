@@ -106,7 +106,19 @@ health_url() {
 }
 
 health_payload() {
-  curl --silent --show-error --max-time 3 "$(health_url)"
+  local api_token
+  api_token="$(
+    cd "${PROJECT_DIR}" &&
+    "${PYTHON_BIN}" -c 'from src.core.settings import Settings; print(Settings().api_token or "")'
+  )" || return 1
+
+  local -a auth_headers=()
+  if [[ -n "${api_token}" ]]; then
+    auth_headers=(-H "Authorization: Bearer ${api_token}")
+  fi
+
+  curl --silent --show-error --fail --max-time 3 \
+    "${auth_headers[@]}" "$(health_url)"
 }
 
 http_healthy() {

@@ -10,6 +10,7 @@ from src.domain.schema import OutputSchema
 VALIDATION_POLICY_VERSION = "validation-v2"
 
 ValidationAction = Literal[
+    "repair_evidence_dimensions",
     "approve",
     "swap_endpoints",
     "replace_relation",

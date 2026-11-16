@@ -11,6 +11,7 @@ from frontend.presentation import (
     empty_dropdown_kwargs,
     guard_ui,
     status_label,
+    validation_summary,
 )
 from frontend.run_presentation import (
     branch_label,
@@ -185,8 +186,8 @@ def build_execution_tab(
             f"{tr('尝试次数', locale)}：{execution['attempt']} · "
             f"{tr('未知请求', locale)}：{len(unknown)}\n\n"
             f"{tr('实体待审', locale)} {progress['entity_pending']} · "
-            f"{tr('事实待审', locale)} {progress['claim_pending']} · "
-            f"{tr('校验问题', locale)} {progress['validation_pending']}"
+            f"{tr('事实待审', locale)} {progress['claim_pending']}\n\n"
+            f"{validation_summary(service.show_run(run_id).validation, locale)}"
         )
         request_choices = [item["request_id"] for item in unknown]
         return (

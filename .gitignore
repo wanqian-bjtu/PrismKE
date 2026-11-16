@@ -8,12 +8,20 @@ __pycache__/
 htmlcov/
 .venv/
 .env
+.env.*
+!.env.example
+*.bak
+*.bak.*
 .idea/
 .vscode/
 .ipynb_checkpoints/
 dist/
 build/
 runtime/
+/runtime*/
+/ccfa-workfiles/
+/prismke_requirements_before_gpu.txt
+/README.v1*.md
 # Dataset tooling and synthetic fixtures are versioned. Public source binaries and
 # derived copies are reproducible from the locked manifests and stay out of Git.
 data/public/originals/

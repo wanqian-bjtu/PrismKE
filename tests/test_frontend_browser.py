@@ -570,7 +570,8 @@ relations:
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
         page.add_init_script(f"localStorage.removeItem('{LOCALE_STORAGE_KEY}')")
         page.goto(candidate_workspace_url, wait_until="domcontentloaded", timeout=60_000)
         _open_workspace_page(page, "review-validation", "validation")
@@ -595,6 +596,7 @@ relations:
 
         page.get_by_label("Validation reviewer").fill("browser-tester")
         page.get_by_label("Correction reason").fill("The relation direction is reversed")
+        original_request_id = page.get_by_label("Request ID", exact=True).input_value()
         page.get_by_label(
             "I reviewed the preview and confirm this correction"
         ).check()
@@ -602,6 +604,26 @@ relations:
 
         expect(page.get_by_text("Awaiting validation approval", exact=True).last).to_be_visible(
             timeout=15_000
+        )
+        expect(page.get_by_label("Validation reviewer")).to_have_value("browser-tester")
+        expect(page.get_by_label("Correction reason")).to_have_value(
+            "The relation direction is reversed"
+        )
+        expect(page.get_by_label("Request ID", exact=True)).not_to_have_value(original_request_id)
+        expect(
+            page.get_by_label("I reviewed the preview and confirm this correction")
+        ).not_to_be_checked()
+        expect(page.locator(".correction-preview-comparison")).to_have_count(0)
+        expect(page.get_by_role("button", name="Apply correction", exact=True)).to_be_disabled()
+        page.get_by_role("button", name="Refresh validation problem", exact=True).click()
+        expect(page.get_by_label("Correction reason")).to_have_value(
+            "The relation direction is reversed"
+        )
+        _open_workspace_page(page, "build-execution", "build")
+        _open_workspace_page(page, "review-validation", "validation")
+        expect(page.get_by_label("Validation reviewer")).to_have_value("browser-tester")
+        expect(page.get_by_label("Correction reason")).to_have_value(
+            "The relation direction is reversed"
         )
         # Corrected candidates stay in this queue until explicitly approved.
         expect(page.locator(".workspace-page-header:visible h1")).not_to_have_text(
@@ -613,7 +635,6 @@ relations:
         expect(page.get_by_role("button", name="Apply correction", exact=True)).to_be_enabled(
             timeout=15_000
         )
-        page.get_by_label("Validation reviewer").fill("browser-tester")
         page.get_by_label("Correction reason").fill("Verified corrected candidate")
         page.get_by_label("I reviewed the preview and confirm this correction").check()
         page.get_by_role("button", name="Apply correction", exact=True).click()
@@ -631,6 +652,20 @@ relations:
             "Download complete results ZIP", timeout=15_000
         )
 
+        _open_workspace_page(page, "review-validation", "validation")
+        expect(page.get_by_label("Validation reviewer")).to_have_value("browser-tester")
+        expect(page.get_by_label("Correction reason")).to_have_value("Verified corrected candidate")
+        expect(page.locator(".correction-preview-comparison")).to_have_count(0)
+
+        other_page = page.context.new_page()
+        other_page.goto(candidate_workspace_url, wait_until="domcontentloaded", timeout=60_000)
+        _open_workspace_page(other_page, "review-validation", "validation")
+        expect(other_page.get_by_label("Validation reviewer")).to_have_value("")
+        expect(other_page.get_by_label("Correction reason")).to_have_value("")
+        other_page.close()
+        expect(page.get_by_label("Validation reviewer")).to_have_value("browser-tester")
+
+        page.reload(wait_until="domcontentloaded")
         _open_workspace_page(page, "review-validation", "validation")
         expect(page.get_by_label("Validation reviewer")).to_have_value("")
         expect(page.get_by_label("Correction reason")).to_have_value("")

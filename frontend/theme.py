@@ -1068,17 +1068,35 @@ table { font-size: 13px; }
   height: 100vh !important;
   max-width: none !important;
   max-height: none !important;
-  overflow: auto !important;
+  overflow: hidden !important;
   padding: 20px !important;
   background: #f8fafc !important;
+  box-sizing: border-box !important;
 }
 #result-preview-panel.prismke-fullscreen .candidate-preview-row,
 #result-preview-panel.prismke-fullscreen-fallback .candidate-preview-row {
-  min-height: calc(100vh - 110px) !important;
+  height: var(--prismke-candidate-height, calc(100vh - 110px)) !important;
+  min-height: 0 !important;
+  width: 100% !important;
+}
+#result-preview-panel.prismke-fullscreen #candidate-preview-details,
+#result-preview-panel.prismke-fullscreen-fallback #candidate-preview-details {
+  display: none !important;
 }
 #result-preview-panel.prismke-fullscreen #candidate-result-plot,
 #result-preview-panel.prismke-fullscreen-fallback #candidate-result-plot {
-  min-height: calc(100vh - 140px) !important;
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+#result-preview-panel.prismke-fullscreen #candidate-result-plot .js-plotly-plot,
+#result-preview-panel.prismke-fullscreen-fallback #candidate-result-plot .js-plotly-plot {
+  width: 100% !important;
+  height: 100% !important;
+}
+body.prismke-candidate-fullscreen-open {
+  overflow: hidden !important;
 }
 
 @media (max-width: 720px) {

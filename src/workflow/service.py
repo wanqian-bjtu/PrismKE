@@ -58,6 +58,11 @@ from src.governance import (
 from src.governance.entity_resolution import ENTITY_RESOLUTION_POLICY_VERSION
 from src.governance.validation import ValidationService
 from src.governance.validation.actions import APPROVAL_REQUIRED, candidate_actions
+from src.governance.validation.evidence_dimensions import (
+    apply_dimensions,
+    dimension_actions,
+    preview_dimensions,
+)
 from src.parsing import ParserRegistry
 from src.parsing.mineru import MinerUV1Client
 from src.persistence import (
@@ -291,7 +296,10 @@ class PrismKEService:
         }
 
     async def validate_run(self, run_id: str) -> ValidationResult:
-        state = self.show_run(run_id)
+        return await self._validate_run_state(self.show_run(run_id))
+
+    async def _validate_run_state(self, state: WorkflowState) -> ValidationResult:
+        """Build a report from one loaded snapshot without persisting it."""
         if state.document is None or state.output_schema is None:
             raise ValueError("run has no parsed document/schema to validate")
         from src.domain import SchemaIndex
@@ -383,6 +391,12 @@ class PrismKEService:
             ]
             for item in current:
                 item.allowed_actions = candidate_actions(candidate, current)
+        for issue in report.issues:
+            extra = dimension_actions(state, [issue])
+            if issue.target_type != "candidate":
+                issue.allowed_actions = extra
+            elif extra:
+                issue.allowed_actions = list(dict.fromkeys([*issue.allowed_actions, *extra]))
         return report
 
     def _validation_target(
@@ -412,11 +426,31 @@ class PrismKEService:
         replacement: dict[str, Any] | None = None,
         expected_version: int | None = None,
     ) -> dict[str, Any]:
-        state = self.show_run(run_id)
+        return await self._preview_validation_correction(
+            self.show_run(run_id), issue_ids, action, replacement, expected_version
+        )
+
+    async def _preview_validation_correction(
+        self,
+        state: WorkflowState,
+        issue_ids: list[str],
+        action: ValidationAction,
+        replacement: dict[str, Any] | None,
+        expected_version: int | None,
+    ) -> dict[str, Any]:
+        if action == "repair_evidence_dimensions":
+            if state.pipeline_version != PIPELINE_VERSION:
+                raise ValueError("validation decision is stale or incompatible")
+            state.validation = await self._validate_run_state(state)
+            return await preview_dimensions(self, state, issue_ids, replacement, expected_version)
         if state.pipeline_version != PIPELINE_VERSION or state.status != "awaiting_review":
             raise ValueError("validation decision is stale or incompatible")
         if expected_version is not None and state.validation_version != expected_version:
             raise ValueError("stale validation candidate version")
+        # The UI may display issues discovered by a read-only refresh. Resolve
+        # them against the same snapshot used for preview and, under the run
+        # mutation lock, application. Only applying a correction persists it.
+        state.validation = await self._validate_run_state(state)
         candidate, issues = self._validation_target(state, issue_ids)
 
         all_issues = [
@@ -489,7 +523,7 @@ class PrismKEService:
                 if action == "approve" else None,
             )
         return {
-            "run_id": run_id,
+            "run_id": state.run_id,
             "target_id": candidate.id,
             "issue_ids": [item.id for item in all_issues],
             "action": action,
@@ -535,11 +569,15 @@ class PrismKEService:
                 ):
                     raise ValueError("request id reused with a different correction")
                 return state
-            preview = await self.preview_validation_correction(
-                run_id, issue_ids, action, replacement, expected_version
+            preview = await self._preview_validation_correction(
+                state, issue_ids, action, replacement, expected_version
             )
             if not preview["can_apply"]:
                 raise ValueError("corrected candidate still violates validation constraints")
+            if action == "repair_evidence_dimensions":
+                return await apply_dimensions(
+                    self, state, preview, person, note, rid, expected_version
+                )
             candidate, issues = self._validation_target(state, issue_ids)
             issues = [
                 item for item in state.validation.issues

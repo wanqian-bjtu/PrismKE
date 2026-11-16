@@ -15,15 +15,25 @@ from frontend.presentation import (
     dropdown_update,
     empty_dropdown_kwargs,
     guard_ui,
-    status_label,
+    validation_summary,
 )
 from frontend.review import ReviewController
+from frontend.validation_targets import (
+    dimension_preview_html,
+    display_value,
+    validation_display_issues,
+    validation_object_detail,
+    validation_target_label,
+    validation_target_row,
+)
 from src.domain import ValidationAction
 from src.governance.validation.actions import APPROVAL_REQUIRED, candidate_actions
+from src.governance.validation.evidence_dimensions import dimension_actions
 from src.persistence.execution import ExecutionConflict
 from src.workflow import PrismKEService
 
 ACTION_CHOICES = [
+    ("补全证据尺寸", "repair_evidence_dimensions"),
     ("审核通过", "approve"),
     ("交换主语与宾语", "swap_endpoints"),
     ("改选关系", "replace_relation"),
@@ -34,6 +44,10 @@ ACTION_CHOICES = [
 ]
 
 ACTION_HELP = {
+    "repair_evidence_dimensions": (
+        "补全证据尺寸",
+        "从原始证据读取真实宽高，生成新证据引用；预览后确认应用，保留原始证据和审核记录。",
+    ),
     "approve": (
         "审核通过",
         "人工核对且校验合格后确认候选进入后续处理，保留审核记录；仍有阻断问题时请先修正。",
@@ -133,6 +147,8 @@ def _candidate_values(value: dict[str, Any] | None) -> dict[str, str]:
 
 
 def _preview_comparison(payload: dict[str, Any], locale: object) -> str:
+    if payload.get("action") == "repair_evidence_dimensions":
+        return dimension_preview_html(payload, locale)
     before = _candidate_values(payload.get("before"))
     after = _candidate_values(payload.get("after"))
     action = str(payload.get("action") or "")
@@ -210,12 +226,8 @@ def _candidate_label(
 ) -> str:
     subject = summary.get("subject", {})
     object_value = summary.get("object", {})
-    subject_name = subject.get("name", subject) if isinstance(subject, dict) else subject
-    object_name = (
-        object_value.get("name", object_value.get("literal", object_value))
-        if isinstance(object_value, dict)
-        else object_value
-    )
+    subject_name = display_value(subject)
+    object_name = display_value(object_value)
     short = target_id.rsplit(":", 1)[-1][:6]
     issue_label = (
         f"{count} issues" if normalize_locale(locale) == "en" else f"{count}个问题"
@@ -238,6 +250,8 @@ def _candidate_detail(
     issues: list[Any], validation_version: int, locale: object = "zh-CN"
 ) -> str:
     first = issues[0]
+    if first.target_type != "candidate":
+        return validation_object_detail(issues, validation_version, locale)
     summary = first.candidate_summary
     subject = summary.get("subject", {})
     object_value = summary.get("object", {})
@@ -334,10 +348,13 @@ def build_validation_tab(
         show_all_runs = gr.Checkbox(label="显示全部运行", value=False)
         summary = gr.Markdown()
         table = gr.Dataframe(
-            headers=["候选短编号", "主语", "关系", "宾语", "问题数", "状态"],
+            headers=[
+                "对象短编号", "对象类型", "对象 / 主语", "关系 / 校验字段",
+                "宾语", "问题数", "状态",
+            ],
             interactive=False,
         )
-        candidate = gr.Dropdown(label="选择候选", **empty_dropdown_kwargs("暂无校验候选"))
+        candidate = gr.Dropdown(label="选择校验对象", **empty_dropdown_kwargs("暂无校验对象"))
         with gr.Accordion("问题详情与安全修正", open=True):
             detail = gr.Markdown()
             with gr.Row():
@@ -370,7 +387,7 @@ def build_validation_tab(
 | 暂缓处理 | 证据暂时不足 | 保持阻断，不自动恢复 |
 """
                 )
-            preview_button = gr.Button("预览修正影响", variant="secondary")
+            preview_button = gr.Button("预览修正影响", variant="secondary", interactive=False)
             preview_visual = gr.HTML(label="修正前后对比")
             with gr.Accordion("修正预览技术详情", open=False):
                 preview_output = gr.JSON(label="修正预览")
@@ -399,7 +416,7 @@ def build_validation_tab(
                     tr("请选择运行。", locale),
                     [],
                     dropdown_update(
-                        gr, [], empty_label=tr("暂无校验候选", locale)
+                        gr, [], empty_label=tr("暂无校验对象", locale)
                     ),
                     0,
                 )
@@ -407,7 +424,7 @@ def build_validation_tab(
             state = service.show_run(run_id)
             issues = [
                 item
-                for item in report.issues
+                for item in validation_display_issues(state, report.issues)
                 if (selected_stage == "全部" or item.stage == selected_stage)
                 and (selected_status == "全部" or item.status == selected_status)
             ]
@@ -417,51 +434,38 @@ def build_validation_tab(
             rows, choices = [], []
             for target_id, values in grouped.items():
                 item = values[0]
-                subject = item.candidate_summary.get("subject", {})
-                obj = item.candidate_summary.get("object", {})
-                subject_name = (
-                    subject.get("name", subject) if isinstance(subject, dict) else subject
-                )
-                object_name = (
-                    obj.get("name", obj.get("literal", obj)) if isinstance(obj, dict) else obj
-                )
-                rows.append(
-                    [
-                        f"#{target_id.rsplit(':', 1)[-1][:6]}",
-                        subject_name,
-                        item.candidate_summary.get("relation", ""),
-                        object_name,
-                        len(values),
-                        tr("待确认通过", locale) if item.code == APPROVAL_REQUIRED
-                        and item.status in {"open", "deferred"}
-                        else status_label(item.status, locale),
-                    ]
-                )
+                row = validation_target_row(item, len(values), locale)
+                if item.code == APPROVAL_REQUIRED and item.status in {"open", "deferred"}:
+                    row[-1] = tr("待确认通过", locale)
+                rows.append(row)
                 choices.append(
                     (
                         _candidate_label(
                             item.candidate_summary, len(values), target_id, locale
-                        ),
+                        ) if item.target_type == "candidate" else
+                        validation_target_label(item, len(values), locale),
                         target_id,
                     )
                 )
             return (
                 (
-                    f"### {len(issues)} issues across {len(grouped)} candidates\n\n"
+                    f"### {len(issues)} issues across {len(grouped)} objects\n\n"
                     if locale == "en"
-                    else f"### {len(issues)} 个问题，涉及 {len(grouped)} 个候选\n\n"
+                    else f"### {len(issues)} 个问题，涉及 {len(grouped)} 个对象\n\n"
                 )
+                + validation_summary(report, locale)
+                + "\n\n"
                 + tr(
-                    "本运行无校验问题。"
+                    "当前筛选无校验问题。"
                     if not issues
-                    else "请按候选处理，同一候选的 domain/range 问题无需分别排除。",
+                    else "请按对象查看；实体证据问题与关系候选问题分别展示。",
                     locale,
                 ),
                 rows,
                 dropdown_update(
                     gr,
                     choices,
-                    empty_label=tr("暂无校验候选", locale),
+                    empty_label=tr("暂无校验对象", locale),
                     value=choices[0][1] if choices else None,
                 ),
                 state.validation_version,
@@ -484,7 +488,7 @@ def build_validation_tab(
             state = service.show_run(run_id)
             issues = [
                 item
-                for item in report.issues
+                for item in validation_display_issues(state, report.issues)
                 if item.target_id == target_id and item.status in {"open", "deferred"}
             ]
             if not issues:
@@ -500,6 +504,7 @@ def build_validation_tab(
                 (item for item in state.candidates if item.id == target_id), None
             )
             allowed = candidate_actions(selected_candidate, issues) if selected_candidate else []
+            allowed = list(dict.fromkeys([*allowed, *dimension_actions(state, issues)]))
             actions = [item for item in ACTION_CHOICES if item[1] in allowed]
             evidence_ids = sorted({eid for item in issues for eid in item.evidence_ids})
             schema = state.output_schema
@@ -696,8 +701,6 @@ def build_validation_tab(
                 gr.update(value=None),
                 "",
                 {},
-                "",
-                "",
                 uuid4().hex,
                 False,
                 _action_help(None, locale),
@@ -783,6 +786,21 @@ def build_validation_tab(
             return gr.update(choices=choices, value="subject")
 
         candidate.change(guard_ui(gr, endpoint_choices, 1), [run, candidate], endpoint)
+        action.change(
+            lambda selected: [
+                gr.update(visible=selected in {
+                    "swap_endpoints", "replace_entity_type", "replace_entity_link",
+                }),
+                gr.update(visible=selected == "replace_relation"),
+                gr.update(visible=selected == "replace_entity_type"),
+                gr.update(visible=selected == "replace_entity_link"),
+            ],
+            action, [endpoint, relation, entity_type, entity_link],
+        )
+        action.change(
+            lambda selected: gr.update(interactive=bool(selected)),
+            action, preview_button,
+        )
         evidence.change(
             guard_ui(gr, evidence_preview, 2),
             [run, evidence, language_switch],
@@ -847,8 +865,6 @@ def build_validation_tab(
                 entity_link,
                 preview_visual,
                 preview_output,
-                reviewer,
-                reason,
                 request_id,
                 confirm,
                 action_explanation,

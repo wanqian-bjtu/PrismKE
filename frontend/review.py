@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 
 from PIL import Image
 
+from frontend.batch_review import build_batch_controls, pack_rows
 from frontend.layout import compact_dropdown, page_header
 from frontend.presentation import (
     dropdown_kwargs,
@@ -169,7 +170,7 @@ class ReviewController:
             )
 
 
-def build_review_tabs(service: PrismKEService) -> dict[str, Any]:
+def build_review_tabs(service: PrismKEService, language_switch: Any = None) -> dict[str, Any]:
     import gradio as gr
 
     controller = ReviewController(service)
@@ -179,17 +180,24 @@ def build_review_tabs(service: PrismKEService) -> dict[str, Any]:
         ("claim", "事实审核", "claim-review"),
     ):
         with gr.Tab(title, id=tab_id):
-            controls[kind] = _build_review_tab(gr, controller, kind)
+            controls[kind] = _build_review_tab(gr, controller, kind, language_switch)
     from frontend.corrections import build_correction_tab
 
     build_correction_tab(service)
     return controls
 
 
-def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
+def _build_review_tab(gr: Any, controller: ReviewController, kind: str,
+                      language_switch: Any = None) -> Any:
     service = controller.service
     run_choices = controller.runs(kind)
     page_header(gr, "entity-review" if kind == "entity" else "claim-review")
+
+    async def batch_rows(rid: str, sf: str, rf: str) -> list[list[Any]]:
+        rows = await controller.queue(rid, kind, sf, rf)
+        state = service.show_run(rid)
+        tasks = state.entity_review_tasks if kind == "entity" else state.review_tasks
+        return pack_rows(rows, tasks)
     with gr.Row(equal_height=True, elem_classes="compact-action-row"):
         with gr.Row(scale=4, equal_height=True, elem_classes="compact-action-fields"):
             run = compact_dropdown(
@@ -220,12 +228,17 @@ def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
     show_all_runs = gr.Checkbox(label="显示全部运行", value=False)
     progress = gr.Textbox(label="审核进度", interactive=False)
     table = gr.Dataframe(
-        headers=["对象", "状态", "风险提示", "审核原因"],
-        interactive=False,
+        headers=["选择", "Task ID", "对象", "版本", "状态", "风险提示", "审核原因"],
+        datatype=["bool", "str", "str", "number", "str", "str", "str"],
+        type="array", interactive=True, static_columns=list(range(1, 7)),
         wrap=True,
         label="任务列表",
+        elem_id=f"{kind}-review-task-table",
     )
     task_ids = gr.State([])
+    batch_changed = build_batch_controls(
+        gr, service, kind, run, table, language_switch, batch_rows, status, risk
+    )
     task_version = gr.State(None)
     task = gr.Dropdown(label="选择任务", **empty_dropdown_kwargs("暂无审核任务"))
     with gr.Row():
@@ -311,15 +324,8 @@ def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
         rows = await controller.queue(rid, kind, selected_status, selected_risk)
         p = service.review_progress(rid) if rid else {}
         return (
-            [
-                [
-                    row["label"],
-                    status_label(row["status"], "zh-CN"),
-                    "；".join(row["flags"]),
-                    "；".join(row["reasons"]),
-                ]
-                for row in rows
-            ],
+            pack_rows(rows, (service.show_run(rid).entity_review_tasks if kind == "entity"
+                            else service.show_run(rid).review_tasks)) if rid else [],
             [row["id"] for row in rows],
             dropdown_update(
                 gr,
@@ -470,8 +476,11 @@ def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
             raise ValueError("请选择候选实体")
         return (await service.graph_store.get_neighborhood(cid)).model_dump(mode="json")
 
-    def select_row(ids: list[str], event: Any) -> Any:
-        return gr.update(value=ids[event.index[0]])
+    def select_row(rows: list[list[Any]], event: Any) -> Any:
+        if event.index[1] == 0:
+            return gr.update()
+        row = event.row_value if event.row_value is not None else rows[event.index[0]]
+        return gr.update(value=row[1])
 
     select_row.__annotations__["event"] = gr.SelectData
 
@@ -506,7 +515,7 @@ def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
     show_all_runs.change(refresh_runs, show_all_runs, [run]).then(
         guard_ui(gr, load_queue, 8), queue_inputs, queue_outputs
     ).then(guard_ui(gr, load_task, 11), [run, task], task_outputs)
-    table.select(guard_ui(gr, select_row), [task_ids], [task]).then(
+    table.select(guard_ui(gr, select_row), [table], [task]).then(
         guard_ui(gr, load_task, 11), [run, task], task_outputs
     )
     task.input(guard_ui(gr, load_task, 11), [run, task], task_outputs)
@@ -537,4 +546,10 @@ def _build_review_tab(gr: Any, controller: ReviewController, kind: str) -> Any:
             [run, task],
             task_outputs,
         )
+    async def after_batch(rid: str, sf: str, rf: str) -> tuple[Any, ...]:
+        return (await load_queue(rid, sf, rf))[1:]
+
+    batch_changed.change(guard_ui(gr, after_batch, 7), queue_inputs, queue_outputs[1:]).then(
+        guard_ui(gr, load_task, 11), [run, task], task_outputs
+    )
     return run

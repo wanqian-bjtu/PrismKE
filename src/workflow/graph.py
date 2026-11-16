@@ -548,6 +548,20 @@ class PrismKEWorkflow:
         self.runs.save(state)
         return True
 
+    async def record_evidence_repair(self, state: WorkflowState) -> bool:
+        """Persist metadata repair at the current node without scheduling extraction."""
+        async with open_checkpointer(self.checkpoint_path) as saver:
+            graph = self._build_graph(saver)
+            config = self._config(state.run_id)
+            snapshot = await graph.aget_state(config)
+            if not snapshot.values:
+                return False
+            await graph.aupdate_state(
+                config, {"payload": state.model_dump(mode="json")}, as_node=state.current_node
+            )
+        self.runs.save(state)
+        return True
+
     async def record_completed_review(self, state: WorkflowState) -> bool:
         async with open_checkpointer(self.checkpoint_path) as saver:
             graph = self._build_graph(saver)
